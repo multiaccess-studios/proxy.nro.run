@@ -9,8 +9,8 @@ nix run .#check
 nix run .#build
 ```
 
-Merges to `main` deploy the generated `publish/` directory to the production
-Object Storage bucket from the `llb-rdev` runner.
+Trusted pushes to `main` deploy the generated `publish/` directory to the production
+Object Storage bucket from the dedicated site deployment runner.
 
 ## Published card data and images
 

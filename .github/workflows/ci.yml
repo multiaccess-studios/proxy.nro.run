@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -13,12 +14,11 @@ concurrency:
 
 jobs:
   check:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, Linux, X64, llb-rdev]
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          submodules: recursive
-      - run: nix flake check
-      - run: nix run .#check
+    if: >-
+      github.actor_id == '6872380' &&
+      github.triggering_actor == github.actor &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.id == 965271873 &&
+        github.event.pull_request.user.id == 6872380))
+    uses: multiaccess-studios/proxy.nro.run/.github/workflows/site-check.yml@c516e3a9ca1e580b2159a87c8ceb9edd7c0c02df
