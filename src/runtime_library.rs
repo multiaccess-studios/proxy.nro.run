@@ -1,7 +1,7 @@
 //! Assemble one consistent library and image map before making either visible.
 use std::collections::{BTreeSet, HashMap};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 
 use crate::{
     ActiveState, AlternateFaceMetadata, CardFacePrintingId, CardId, CardMetadata, Library,
@@ -9,7 +9,7 @@ use crate::{
     proxy_consumer::{FaceKind, parse_proxy_index},
 };
 
-fn title(text: &str) -> Title {
+pub(crate) fn title(text: &str) -> Title {
     Title {
         title: text.to_owned(),
         stripped_title: text.chars().filter(char::is_ascii).collect(),
@@ -129,36 +129,4 @@ pub fn load_proxy_index(base: &MultiLibrary, json: &str, asset_base: &str) -> Re
         ..PublishedAssetIndex::default()
     };
     Ok(ActiveState { library, published })
-}
-
-/// Missing saved aliases never fall back to a guessed legacy image URL.
-pub fn slot_available(slot: &crate::FilledCardSlot, library: &MultiLibrary) -> bool {
-    match slot {
-        crate::FilledCardSlot::Card { printing, card_id } => library
-            .libraries
-            .get(&printing.print_group)
-            .and_then(|group| group.faces.get(printing))
-            .is_some_and(|meta| {
-                card_id
-                    .as_ref()
-                    .is_none_or(|expected| expected == &meta.card_id)
-            }),
-        crate::FilledCardSlot::Insert { insert } => library
-            .libraries
-            .get(&insert.print_group)
-            .is_some_and(|group| group.inserts.contains_key(insert)),
-    }
-}
-
-pub fn validate_print_list(slots: &[crate::FilledCardSlot], library: &MultiLibrary) -> Result<()> {
-    ensure!(!slots.is_empty(), "add a card before printing");
-    slots
-        .iter()
-        .find(|slot| !slot_available(slot, library))
-        .map_or(Ok(()), |_| {
-            Err(anyhow::anyhow!(
-                "A saved printing is unavailable. Remove it and choose a current printing."
-            ))
-        })
-        .context("cannot print this selection")
 }
