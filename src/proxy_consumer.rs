@@ -6,16 +6,16 @@ use serde::{Deserialize, Serialize};
 
 use sha2::{Digest, Sha256};
 
-fn sha256(bytes: &[u8]) -> String {
+pub(crate) fn sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
-fn is_sha256(value: &str) -> bool {
+pub(crate) fn is_sha256(value: &str) -> bool {
     value.len() == 64
         && value
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
-fn validate_public_base_url(value: &str) -> Result<String> {
+pub(crate) fn validate_public_base_url(value: &str) -> Result<String> {
     let value = value.trim_end_matches('/');
     let url = reqwest::Url::parse(value)?;
     ensure!(
@@ -225,24 +225,40 @@ fn validate_proxy_index(index: &ProxyIndex, base_url: &str) -> Result<()> {
         );
         for (face, image) in printing.metadata.faces.iter().zip(&printing.images) {
             ensure!(face.id == image.face_id, "proxy image face mismatch");
-            ensure!(
-                is_sha256(&image.sha256)
-                    && image.bytes > 0
-                    && image.width == 750
-                    && image.height == 1050
-                    && image.media_type == "image/webp",
-                "invalid full-size proxy WebP image"
-            );
-            ensure!(
-                image.url
-                    == format!(
-                        "{base}/assets/v1/sha256/{}/{}.webp",
-                        &image.sha256[..2],
-                        image.sha256
-                    ),
-                "proxy image URL is not the expected immutable public asset"
-            );
+            validate_webp(
+                &base,
+                &image.url,
+                &image.sha256,
+                image.bytes,
+                image.width,
+                image.height,
+                &image.media_type,
+            )?;
         }
     }
+    Ok(())
+}
+
+pub(crate) fn validate_webp(
+    base: &str,
+    url: &str,
+    digest: &str,
+    bytes: u64,
+    width: u32,
+    height: u32,
+    media_type: &str,
+) -> Result<()> {
+    ensure!(
+        is_sha256(digest)
+            && bytes > 0
+            && width == 750
+            && height == 1050
+            && media_type == "image/webp",
+        "invalid full-size proxy WebP image"
+    );
+    ensure!(
+        url == format!("{base}/assets/v1/sha256/{}/{digest}.webp", &digest[..2]),
+        "proxy image URL is not the expected immutable public asset"
+    );
     Ok(())
 }

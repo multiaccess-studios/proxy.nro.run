@@ -1,8 +1,9 @@
+pub mod print_catalogue;
 pub mod proxy_consumer;
+pub mod public_catalogue;
 pub mod runtime_library;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::RwLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -394,7 +395,7 @@ fn print_group_for_language(language: &str) -> Option<&'static str> {
     }
 }
 
-#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Library {
     pub cards: HashMap<CardId, CardMetadata>,
     pub faces: HashMap<CardFacePrintingId, PrintingMetadata>,
@@ -497,251 +498,33 @@ pub struct Title {
 
 #[derive(Debug, Clone, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub enum FilledCardSlot {
+    Official {
+        printing: Option<String>,
+        #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+        owners: BTreeSet<String>,
+        face: String,
+        digest: String,
+    },
+    OfficialInsert {
+        id: String,
+        face: String,
+        digest: String,
+    },
     Card {
         printing: CardFacePrintingId,
         #[serde(default)]
         card_id: Option<CardId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        local_digest: Option<String>,
     },
     Insert {
         insert: InsertId,
     },
 }
-impl FilledCardSlot {
-    #[must_use]
-    pub fn is_local_override(&self) -> bool {
-        match self {
-            FilledCardSlot::Card { printing, .. } => ACTIVE_STATE
-                .read()
-                .expect("library lock")
-                .library
-                .local_image_url(printing)
-                .is_some(),
-            FilledCardSlot::Insert { .. } => false,
-        }
-    }
-
-    #[must_use]
-    pub fn image_url(&self) -> String {
-        let image = match self {
-            FilledCardSlot::Card { printing, .. } => CardImage::CardFacePrinting(printing.clone()),
-            FilledCardSlot::Insert { insert } => CardImage::Insert(insert.clone()),
-        };
-        let state = ACTIVE_STATE.read().expect("library lock");
-        if !runtime_library::slot_available(self, &state.library) {
-            return String::new();
-        }
-        resolve_image_url(&image, &state.library, &state.published)
-    }
-    #[must_use]
-    pub fn is_available(&self) -> bool {
-        runtime_library::slot_available(self, &ACTIVE_STATE.read().expect("library lock").library)
-    }
-    #[must_use]
-    pub fn name(&self) -> String {
-        let state = ACTIVE_STATE.read().expect("library lock");
-        let library = &state.library;
-        if !runtime_library::slot_available(self, library) {
-            return "Unavailable saved printing. Remove it and choose a current printing."
-                .to_owned();
-        }
-        match self {
-            FilledCardSlot::Card { printing, .. } => {
-                let Some(card) = library
-                    .libraries
-                    .get(&printing.print_group)
-                    .and_then(|group| group.try_get_face_card(printing))
-                else {
-                    return format!("Missing card {} ({})", printing.id, printing.print_group);
-                };
-
-                match printing.face_or_variant_specifier {
-                    None | Some(1) => card.title.title.clone(),
-                    Some(n) => match &card.alternate_face_data {
-                        AlternateFaceMetadata::Single | AlternateFaceMetadata::Variants(_) => {
-                            card.title.title.clone()
-                        }
-                        AlternateFaceMetadata::Multiple(titles) => titles
-                            .get(n.saturating_sub(2))
-                            .map_or_else(|| card.title.title.clone(), |title| title.title.clone()),
-                    },
-                }
-            }
-            FilledCardSlot::Insert { insert } => library
-                .libraries
-                .get(&insert.print_group)
-                .and_then(|group| group.inserts.get(insert))
-                .map_or_else(
-                    || format!("Missing insert {} ({})", insert.name, insert.print_group),
-                    |insert| insert.title.title.clone(),
-                ),
-        }
-    }
-}
 
 #[derive(Debug, Default, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PrintFile {
-    slots: Vec<FilledCardSlot>,
-    auto_faces: HashMap<(CardId, usize), usize>,
-}
-impl PrintFile {
-    pub fn clear(&mut self) {
-        self.slots.clear();
-        self.auto_faces.clear();
-    }
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.slots.len()
-    }
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.slots.is_empty()
-    }
-    #[must_use]
-    pub fn all(&self) -> &[FilledCardSlot] {
-        &self.slots
-    }
-    #[must_use]
-    pub fn get(&self, index: usize) -> Option<&FilledCardSlot> {
-        self.slots.get(index)
-    }
-    pub fn add_insert(&mut self, insert: InsertId) {
-        self.slots.push(FilledCardSlot::Insert { insert });
-    }
-    pub fn remove_card(&mut self, index: usize) {
-        if index < self.slots.len() {
-            let slot = self.slots.remove(index);
-            if let &FilledCardSlot::Card {
-                printing:
-                    ref face @ CardFacePrintingId {
-                        face_or_variant_specifier: Some(variant),
-                        ref print_group,
-                        ..
-                    },
-                ..
-            } = &slot
-            {
-                if let Some(CardMetadata {
-                    alternate_face_data: AlternateFaceMetadata::Variants(_),
-                    id,
-                    ..
-                }) = ACTIVE_STATE
-                    .read()
-                    .expect("library lock")
-                    .library
-                    .libraries
-                    .get(print_group)
-                    .and_then(|library| library.try_get_face_card(face))
-                {
-                    let auto_faces = self.auto_faces.entry((id.clone(), variant)).or_default();
-                    *auto_faces = auto_faces.saturating_sub(1);
-                }
-            }
-        }
-    }
-    pub fn update_card(&mut self, index: usize, card: CardFacePrintingId) {
-        if let Some(slot) = self.slots.get_mut(index) {
-            if let &FilledCardSlot::Card {
-                printing:
-                    ref face @ CardFacePrintingId {
-                        face_or_variant_specifier: Some(variant),
-                        ..
-                    },
-                ..
-            } = &*slot
-            {
-                if let Some(CardMetadata {
-                    alternate_face_data: AlternateFaceMetadata::Variants(_),
-                    id,
-                    ..
-                }) = ACTIVE_STATE
-                    .read()
-                    .expect("library lock")
-                    .library
-                    .libraries
-                    .get(&card.print_group)
-                    .and_then(|library| library.try_get_face_card(face))
-                {
-                    let auto_faces = self.auto_faces.entry((id.clone(), variant)).or_default();
-                    *auto_faces = auto_faces.saturating_sub(1);
-                }
-            }
-            let card_id = ACTIVE_STATE
-                .read()
-                .expect("library lock")
-                .library
-                .libraries
-                .get(&card.print_group)
-                .and_then(|group| group.faces.get(&card))
-                .map(|p| p.card_id.clone());
-            *slot = FilledCardSlot::Card {
-                printing: card,
-                card_id,
-            };
-        }
-    }
-    #[allow(clippy::missing_panics_doc)]
-    pub fn add_cards(&mut self, meta: &CardMetadata) {
-        match &meta.alternate_face_data {
-            AlternateFaceMetadata::Single => self.slots.push(FilledCardSlot::Card {
-                card_id: Some(meta.id.clone()),
-                printing: meta.printings.last().cloned().expect("No printings"),
-            }),
-            AlternateFaceMetadata::Multiple(titles) => {
-                let face = meta
-                    .printings
-                    .iter()
-                    .rev()
-                    .find(|f| f.face_or_variant_specifier == Some(1))
-                    .unwrap();
-                self.slots.push(FilledCardSlot::Card {
-                    card_id: Some(meta.id.clone()),
-                    printing: face.clone(),
-                });
-
-                for (face, _) in titles.iter().enumerate() {
-                    let face = meta
-                        .printings
-                        .iter()
-                        .rev()
-                        .find(|f| f.face_or_variant_specifier == Some(face + 2))
-                        .unwrap();
-                    self.slots.push(FilledCardSlot::Card {
-                        card_id: Some(meta.id.clone()),
-                        printing: face.clone(),
-                    });
-                }
-            }
-            &AlternateFaceMetadata::Variants(variants) => {
-                let mut variants_observed = usize::MAX;
-                let mut next_variant = 1;
-                for variant in 1..=variants {
-                    let observed = self
-                        .auto_faces
-                        .get(&(meta.id.clone(), variant))
-                        .copied()
-                        .unwrap_or_default();
-                    if observed < variants_observed {
-                        variants_observed = observed;
-                        next_variant = variant;
-                    }
-                }
-                *self
-                    .auto_faces
-                    .entry((meta.id.clone(), next_variant))
-                    .or_default() += 1;
-                let face = meta
-                    .printings
-                    .iter()
-                    .rev()
-                    .find(|f| f.face_or_variant_specifier == Some(next_variant))
-                    .unwrap();
-                self.slots.push(FilledCardSlot::Card {
-                    card_id: Some(meta.id.clone()),
-                    printing: face.clone(),
-                });
-            }
-        }
-    }
+    pub slots: Vec<FilledCardSlot>,
 }
 
 pub const MANIFEST: &str = include_str!("manifest.ron");
@@ -752,13 +535,9 @@ pub struct ActiveState {
     pub published: PublishedAssetIndex,
 }
 
-pub static ACTIVE_STATE: std::sync::LazyLock<RwLock<ActiveState>> =
-    std::sync::LazyLock::new(|| {
-        RwLock::new(ActiveState {
-            library: manifest(),
-            published: PublishedAssetIndex::default(),
-        })
-    });
+pub fn use_v1() -> bool {
+    option_env!("NRO_PROXY_USE_V1") == Some("1")
+}
 
 fn resolve_image_url(
     image: &CardImage,
